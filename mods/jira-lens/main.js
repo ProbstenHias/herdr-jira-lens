@@ -1,4 +1,4 @@
-// Jira Lens: read the Jira ticket behind the terminal you're in. Read-only: it never writes to Jira.
+// Jira Lens: the Jira ticket behind the terminal you're in. Read it, move it, assign it, comment on it.
 //   Lists the ticket in the focused pane's branch (PROJ-123-fix-x) first, then keys seen on that
 //   terminal's screen and the tickets you read there recently. Type a key or paste a /browse/ link and press Enter.
 //   Enter        read the typed key, or the highlighted suggestion
@@ -6,10 +6,11 @@
 //   Cmd+R        refetch
 //   Esc          back to the previous ticket, then close
 //   ← or ⌘[      back (← only when nothing is typed)
-// Reads through jira.js (GET only, via curl). Setup: ~/.config/jira-lens/config.json; see jira.js.
+//   Click the status, the assignee or Comment to change the ticket.
+// Talks to Jira through jira.js (via curl). Setup: ~/.config/jira-lens/config.json; see jira.js.
 
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input, ScrollHandle } from "gpui-base";
+import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, ScrollHandle } from "gpui-base";
 import { hc, theme, props, closeOverlay, checking, focused, panes, settings } from "herdr";
 import * as jira from "./jira.js";
 
@@ -70,6 +71,14 @@ function rememberScreen(term, keys) {
   try { localStorage.setItem("screenByTerminal", JSON.stringify(Object.fromEntries(keep))); } catch {}
 }
 
+// Unsent comments by ticket, so closing the popup doesn't lose one.
+const drafts = () => { try { return JSON.parse(localStorage.getItem("drafts") ?? "{}") ?? {}; } catch { return {}; } };
+function saveDraft(key, text) {
+  const all = drafts();
+  if (text.trim()) all[key] = text; else delete all[key];
+  try { localStorage.setItem("drafts", JSON.stringify(all)); } catch {}
+}
+
 const ICON = (name) => `mods/jira-lens/${name}.svg`;
 const initials = (n) => (n ?? "?").replace(/[^\p{L}\s'-]/gu, "").split(/\s+/).filter(Boolean).map((w) => w[0]).slice(0, 2).join("").toUpperCase() || "?";
 const DESC_BLOCKS = 10;
@@ -94,7 +103,12 @@ export default class JiraLens extends View {
     this.input.on("change", (_e, cx) => { this.at = 0; cx.notify(); });
     this.input.on("submit", (_e, cx) => this.submit(cx));
     this.input.focus();
-    cx.timer.after(600, () => this.input.focus());
+    cx.timer.after(600, () => { if (!this.act) this.input.focus(); });
+    this.who = InputState.new({ placeholder: "Type a name" });
+    this.who.on("change", (_e, cx) => { const act = this.acting(); if (act?.kind === "assign" && !act.confirm) this.findPeople(act, cx); });
+    this.who.on("submit", (_e, cx) => { const act = this.acting(); if (act) this.enterAct(act, cx); });
+    this.draft = TextareaState.new({ placeholder: "Write a comment", rows: 5 });
+    this.draft.on("change", () => { const act = this.acting(); if (act?.kind === "comment") saveDraft(act.key, this.draft.value()); });
     this.handle = cx.focus_handle();
     this.scroll = ScrollHandle.new();
     if (checking()) return;
@@ -194,6 +208,7 @@ export default class JiraLens extends View {
   read(key, cx, { push = false, force = false } = {}) {
     const hit = store().issues.get(key);
     const from = this.issue?.key;
+    if (from !== key) this.act = null;
     // A read still pending already pushed where it came from; don't push the same ticket twice.
     if (push && from !== key && !this.loading) this.stack.push(from ?? LIST);
     this.error = null;
@@ -288,6 +303,174 @@ export default class JiraLens extends View {
       this.kidsLoading.delete(key);
       cx.notify();
     });
+  }
+
+  // ── Changing the ticket ────────────────────────────────────────────────────────────────────────
+  // `act` is the open panel: { kind: "status" | "assign" | "comment", key, items, at, confirm, … }.
+  // Status and assignee go pick, then confirm; a comment is sent with ⌘↵ or its button.
+
+  acting() { return this.act && this.act.key === this.issue?.key ? this.act : null; }
+
+  startAct(kind, cx) {
+    if (this.acting()?.kind === kind) return this.endAct(cx);
+    const key = this.issue.key;
+    const act = (this.act = { kind, key, items: [], at: 0, loading: true });
+    this.scroll?.scroll_to_item(0);
+    if (kind === "status") this.handle.focus();
+    if (kind === "assign") { this.who.set_value(""); this.who.focus(); }
+    if (kind === "comment") { this.draft.set_value(drafts()[key] ?? ""); this.draft.focus(); }
+    cx.notify();
+    if (kind === "assign") return this.findPeople(act, cx);
+    this.load(act, cx, async () => {
+      if (kind === "status") act.items = (await jira.transitions(key)).map((x) => ({ ...x, label: x.status, hint: x.name === x.status ? "" : x.name }));
+      else act.internal = await jira.isServiceDesk(key);
+    });
+  }
+
+  load(act, cx, fn) {
+    cx.spawn(async (cx) => {
+      try { await fn(); act.ready = true; } catch (e) { act.error = String(e?.message ?? e); }
+      act.loading = false;
+      cx.notify();
+    });
+  }
+
+  endAct(cx) { this.act = null; this.input.focus(); cx.notify(); }
+
+  // You first, then whoever Jira says can take this ticket and matches the typed name.
+  findPeople(act, cx) {
+    const q = this.who.value().trim(), turn = (act.turn = (act.turn ?? 0) + 1);
+    act.loading = true;
+    act.error = null;
+    cx.timer.after(q ? 250 : 0, (cx) => {
+      if (act.turn !== turn) return;
+      cx.spawn(async (cx) => {
+        let items = [], error = null;
+        try {
+          const [me, people] = await Promise.all([this.me ?? jira.me(), jira.assignable(act.key, q)]);
+          this.me = me;
+          const mine = !q || `me ${me.name}`.toLowerCase().includes(q.toLowerCase());
+          items = [...(mine ? [{ ...me, label: "Me", hint: me.name }] : []), ...people.filter((p) => p.id !== me.id).map((p) => ({ ...p, label: p.name, hint: p.email ?? "" }))];
+        } catch (e) { error = String(e?.message ?? e); }
+        if (act.turn !== turn) return; // a newer search is out
+        Object.assign(act, { items, error, at: 0, loading: false });
+        cx.notify();
+      });
+    });
+  }
+
+  pick(act, item, cx) {
+    if (!item || act.busy) return;
+    act.error = null;
+    if (act.kind === "assign") {
+      act.confirm = { text: `Assign ${act.key} to ${item.name}?`, done: `Assigned to ${item.name}`, run: () => jira.assign(act.key, item.id) };
+      this.handle.focus();
+    } else if (act.move) {
+      const { move } = act, need = move.needs[0];
+      act.confirm = { text: `Move ${act.key} to ${move.status} (${need.name}: ${item.name})?`, done: `Moved to ${move.status}`, run: () => jira.transition(act.key, move.id, { [need.id]: { id: item.id } }) };
+    } else if (item.needs.length > 1 || (item.needs.length && !item.needs[0].options)) {
+      act.error = `${item.status} also needs ${item.needs.map((n) => n.name).join(", ")}. Press ⌘↵ to do this one in Jira.`;
+    } else if (item.needs.length) {
+      Object.assign(act, { move: item, moves: act.items, items: item.needs[0].options.map((o) => ({ ...o, label: o.name })), at: 0 });
+    } else {
+      act.confirm = { text: `Move ${act.key} to ${item.status}?`, done: `Moved to ${item.status}`, run: () => jira.transition(act.key, item.id) };
+    }
+    cx.notify();
+  }
+
+  // Esc and Cancel: one step back, then out.
+  stepBack(act, cx) {
+    if (act.busy || !(act.confirm || act.move)) return this.endAct(cx);
+    if (act.confirm) { act.confirm = null; if (act.kind === "assign") this.who.focus(); }
+    else { act.items = act.moves; act.move = null; act.at = 0; }
+    act.error = null;
+    cx.notify();
+  }
+
+  // Enter can arrive twice (see submit); without the pause it would pick and confirm in one press.
+  enterAct(act, cx) {
+    const now = Date.now();
+    if (now - (this.lastEnter ?? 0) < 300) return;
+    this.lastEnter = now;
+    if (act.confirm) return this.write(act, act.confirm, cx);
+    if (!act.loading) this.pick(act, act.items[act.at], cx);
+  }
+
+  sendComment(act, cx) {
+    const body = this.draft.value().trim();
+    // Not before we know whether customers would see it.
+    if (!body || !act.ready) return;
+    this.write(act, { done: act.internal ? "Internal note added" : "Comment added", run: () => jira.comment(act.key, body, { internal: act.internal }), after: () => saveDraft(act.key, "") }, cx);
+  }
+
+  write(act, { run, done, after }, cx) {
+    if (act.busy) return;
+    act.busy = true;
+    act.error = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        await run();
+        after?.();
+        if (this.act === act) this.endAct(cx);
+        const notice = (this.notice = { key: act.key, text: done });
+        cx.timer.after(4000, (cx) => { if (this.notice === notice) { this.notice = null; cx.notify(); } });
+        // Show what Jira has now, unless you've moved on; then just mark the cached copy stale.
+        const hit = store().issues.get(act.key);
+        if (hit) hit.at = 0;
+        if (this.issue?.key === act.key && !this.loading) this.read(act.key, cx, { force: true });
+      } catch (e) {
+        act.error = String(e?.message ?? e);
+        // Say so even when the panel was closed while this was out.
+        if (this.act !== act) this.error = `${act.key}: ${act.error}`;
+      }
+      act.busy = false;
+      cx.notify();
+    });
+  }
+
+  // Keys while a panel is open. False leaves the key to the popup (⌘R, and ⌘↵ outside a comment).
+  actKey(act, e, cx) {
+    const k = e.key, mod = e.modifiers.platform;
+    if (k === "escape") this.stepBack(act, cx);
+    else if (k === "enter" && mod && act.kind === "comment") this.sendComment(act, cx);
+    else if (mod && (k === "enter" || k === "r")) return false;
+    else if (act.kind === "comment") return true; // typing: the field has it
+    else if (k === "enter") { if (!e.is_held) this.enterAct(act, cx); }
+    else if ((k === "down" || k === "up") && !act.confirm) {
+      act.at = Math.max(0, Math.min(act.items.length - 1, act.at + (k === "down" ? 1 : -1)));
+      cx.notify();
+    } else return true;
+    cx.stop_propagation();
+    return true;
+  }
+
+  panel(t, act) {
+    const title = act.kind === "comment" ? (act.internal ? "Internal note (customers won't see it)" : "Add a comment")
+      : act.kind === "assign" ? "Assign to" : act.move ? `${act.move.status}: choose ${act.move.needs[0].name.toLowerCase()}` : "Move to";
+    const button = (id, icon, label, fn, primary) => this.action(t, id, icon, label, fn, { primary });
+    return v_flex().id("jl-act").gap(10).p(12).rounded(10).bg(t.raised ?? t.surface).border_1().border_color(t.accent)
+      .child(h_flex().gap(8).items_center()
+        .child(div().text_size(12.5).font_semibold().text_color(t.foreground).child(act.confirm?.text ?? title))
+        .when(Boolean(act.loading || act.busy), (el) => el.child(svg(ICON("spinner")).size(12).text_color(t.dim).spin(900))))
+      .when(act.kind === "assign" && !act.confirm, (el) => el.child(h_flex().h(32).px(10).items_center().rounded(7).border_1().border_color(t.input ?? t.border).bg(t.background)
+        .child(Input.new(this.who).flex_1().h_full().text_size(12.5).text_color(t.foreground))))
+      .when(act.kind === "comment", (el) => el.child(div().h(120).p(8).rounded(7).border_1().border_color(t.input ?? t.border).bg(t.background)
+        .child(Textarea.new(this.draft).size_full().text_size(12.5).text_color(t.foreground))))
+      .when(act.kind !== "comment" && !act.confirm, (el) => el.child(v_flex().children(act.items.map((x, n) =>
+        h_flex().id(`act-${x.id}`).h(32).px(10).gap(8).items_center().rounded(7).cursor_pointer()
+          .when(n === act.at, (r) => r.bg(t.selected)).when(n !== act.at, (r) => r.hover((s) => s.bg(t.hover)))
+          .on_click((_e, cx) => { cx.stop_propagation(); act.at = n; this.pick(act, x, cx); })
+          .when(act.kind === "assign", (r) => r.child(this.avatar(t, x.name)))
+          .when(Boolean(x.status), (r) => r.child(this.dot(t, this.statusColor(t, x.status, x.statusCategory), x.statusCategory === "done")))
+          .child(div().flex_none().text_size(12.5).text_color(t.foreground).child(x.label))
+          .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(x.hint ?? ""))))))
+      .when(act.kind !== "comment" && !act.loading && !act.error && !act.items.length, (el) => el.child(div().text_size(12.5).text_color(t.dim).child(act.kind === "assign" ? "Nobody matches." : "Jira offers no moves from here.")))
+      .when(Boolean(act.error), (el) => el.child(div().text_size(12.5).line_height(1.45).text_color(t.blocked).child(act.error)))
+      .child(h_flex().gap(8).justify_end()
+        .child(button("act-cancel", "x", act.confirm || act.move ? "Back" : "Cancel", (cx) => this.stepBack(act, cx)))
+        .when(Boolean(act.confirm), (el) => el.child(button("act-yes", "check", act.busy ? "Saving…" : "Confirm ↵", (cx) => this.write(act, act.confirm, cx), true)))
+        .when(act.kind === "comment", (el) => el.child(button("act-send", "check", act.busy ? "Sending…" : act.internal ? "Add internal note ⌘↵" : "Comment ⌘↵", (cx) => this.sendComment(act, cx), true))));
   }
 
   // Missing config, token or email (or a rejected token) shows the setup card instead of row errors.
@@ -550,7 +733,12 @@ export default class JiraLens extends View {
           .tooltip("Open in Jira").on_click((_e, cx) => cx.open_url(i.url)).child(i.key))
         .when(Boolean(i.priority), (el) => el.child(this.priority(t, i.priority)))
         .child(div().flex_1())
-        .child(this.pill(t, i.status ?? "Unknown", this.statusColor(t, i.status, i.statusCategory), i.statusCategory === "done")))
+        .when(this.notice?.key === i.key, (el) => el.child(h_flex().flex_none().gap(5).items_center()
+          .child(svg(ICON("check")).size(12).text_color(t.done)).child(div().text_size(11.5).text_color(t.muted).child(this.notice.text))))
+        .child(h_flex().id("b-status").flex_none().gap(4).items_center().cursor_pointer().hover((s) => s.opacity(0.8)).tooltip("Change status")
+          .on_click((_e, cx) => { cx.stop_propagation(); this.startAct("status", cx); })
+          .child(this.pill(t, i.status ?? "Unknown", this.statusColor(t, i.status, i.statusCategory), i.statusCategory === "done"))
+          .child(svg(ICON("chevron-down")).size(12).text_color(t.dim))))
       .child(h_flex().gap(8).items_center()
         // One control for both copies.
         .child(h_flex().flex_none().h(28).items_center().rounded(7).border_1().border_color(t.input ?? t.border).bg(t.raised ?? t.popover).overflow_hidden()
@@ -559,6 +747,9 @@ export default class JiraLens extends View {
             .child(div().text_size(11.5).text_color(t.dim).child("Copy")))
           .child(this.seg(t, "b-key", "hash", "Key", i.key, "Copy the key"))
           .child(this.seg(t, "b-link", "link", "Link", i.url, "Copy the link", true)))
+        .child(h_flex().id("b-comment").flex_none().h(28).px(10).items_center().rounded(7).border_1().border_color(t.input ?? t.border).bg(t.raised ?? t.popover).cursor_pointer().hover((s) => s.bg(t.hover))
+          .on_click((_e, cx) => { cx.stop_propagation(); this.startAct("comment", cx); })
+          .child(div().text_size(12).font_medium().text_color(t.foreground).child("Comment")))
         .child(div().flex_1())
         .child(h_flex().id("b-refresh").gap(5).items_center().px(7).h(28).rounded(7).cursor_pointer().hover((s) => s.bg(t.hover))
           .tooltip(`Refetch (⌘R).${i.updated ? ` Changed in Jira ${ago(i.updated)}.` : ""}`)
@@ -612,7 +803,9 @@ export default class JiraLens extends View {
     ].filter(Boolean);
     return v_flex().gap(14).p(14).rounded(10).bg(t.raised ?? t.surface).border_1().border_color(t.border)
       .child(h_flex().gap(16)
-        .child(this.field(t, "Assignee", this.person(t, i.assignee, "Unassigned")))
+        .child(this.field(t, "Assignee", h_flex().id("b-assign").gap(4).items_center().rounded(6).cursor_pointer().hover((s) => s.bg(t.hover)).tooltip("Reassign")
+          .on_click((_e, cx) => { cx.stop_propagation(); this.startAct("assign", cx); })
+          .child(this.person(t, i.assignee, "Unassigned")).child(svg(ICON("chevron-down")).size(12).flex_none().text_color(t.dim))))
         .child(this.field(t, "Reporter", this.person(t, i.reporter, "Unknown")))
         .when(Boolean(i.due), (el) => el.child(this.field(t, "Due", h_flex().gap(6).items_center().h(20)
           .child(svg(ICON("clock")).size(13).text_color(overdue ? t.blocked : t.dim))
@@ -634,7 +827,7 @@ export default class JiraLens extends View {
       .child(code('{ "site": "https://your-team.atlassian.net", "email": "<your Jira email>" }'))
       .child(div().text_size(12).text_color(t.muted).child("2. Make an API token at id.atlassian.com (Security, API tokens) and give it to the app, either way:"))
       .child(code('launchctl setenv JIRA_LENS_TOKEN <token>\nsecurity add-generic-password -s jira-lens -a "<your Jira email>" -w <token>'))
-      .child(div().text_size(11.5).text_color(t.dim).child("Then reopen Jira Lens. It only reads from Jira; it never changes anything there."));
+      .child(div().text_size(11.5).text_color(t.dim).child("Then reopen Jira Lens."));
   }
 
   // A placeholder bar that breathes while its text loads (native loop, no timer).
@@ -724,6 +917,8 @@ export default class JiraLens extends View {
     return v_flex().id("jira-lens").track_focus(this.handle).size_full().min_h(0).bg(t.popover).text_size(13)
       .on_key_down((e, cx) => {
         const k = e.key, mod = e.modifiers.platform;
+        const act = typing ? null : this.acting();
+        if (act && this.actKey(act, e, cx)) return;
         if (k === "escape") { this.back(cx); cx.stop_propagation(); return; }
         // ← (with nothing typed) and ⌘[ go back a step; unlike Esc they never close the popup.
         if (((k === "left" && !typing && !mod) || (k === "[" && mod)) && this.stack.length) { this.back(cx); cx.stop_propagation(); return; }
@@ -743,8 +938,7 @@ export default class JiraLens extends View {
           .hover((s) => s.bg(t.hover)).tooltip(this.stack.at(-1) === LIST ? "Back to the list" : `Back to ${this.stack.at(-1)}`).on_click((_e, cx) => this.back(cx))
           .child(svg(ICON("chevron-left")).size(15).text_color(t.muted))))
         .child(svg(ICON("search")).size(15).text_color(t.dim))
-        .child(Input.new(this.input).flex_1().h_full().text_size(13.5).text_color(t.foreground))
-        .child(div().px(7).h(20).flex().items_center().rounded_full().bg(t.hover).text_size(10.5).text_color(t.dim).child("read-only")))
+        .child(Input.new(this.input).flex_1().h_full().text_size(13.5).text_color(t.foreground)))
       .on_mouse_down("back", (_e, cx) => this.back(cx))
       // Pinned ticket header.
       .when(Boolean(i) && !typing, (el) => el.child(this.header(t, i)))
@@ -761,6 +955,7 @@ export default class JiraLens extends View {
             .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.foreground).child(this.error).tooltip(this.error))
             .when(Boolean(this.failedKey), (el) => el.child(this.action(t, "b-retry", "refresh", "Try again", (cx) => this.read(this.failedKey, cx, { push: true }))))))
           .when(Boolean(sg), (el) => el.child(sg))
+          .when(Boolean(this.acting()) && !typing, (el) => el.child(this.panel(t, this.act)))
           .when(Boolean(i) && !typing, (el) => el.child(this.reader(t, i)))
           .when(previewing, (el) => el.child(this.preview(t, this.loading)))
           .when(!i && !sg && !this.loading && Boolean(this.discovering), (el) => el.child(h_flex().gap(8).items_center().py(6)

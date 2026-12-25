@@ -3,7 +3,7 @@
 Press Cmd+J in any terminal and a popup lists the Jira tickets that belong to it: the key in the
 pane's git branch, keys on that terminal's screen, and tickets you read there before. Pick one to
 read it in place (status, fields, description, an epic's issues with progress, links, comments),
-then Esc back to the list or out. It only reads from Jira and never changes anything there.
+then Esc back to the list or out. Click the status, the assignee or Comment to change the ticket.
 
 ![Jira Lens](preview.png)
 
@@ -13,8 +13,7 @@ A popup at the top of the window, 40px down, 720px wide, up to 80% of the window
 theme's `popover` colour. Top to bottom:
 
 - **Search bar**, 52px, bottom border. A ‹ back button (24px, only when there's somewhere to go
-  back to), a search icon, the input ("Jump to a ticket: PROJ-123 or a Jira link") and a small
-  "read-only" chip.
+  back to), a search icon, and the input ("Jump to a ticket: PROJ-123 or a Jira link").
 - **The list** (when no ticket is open, or while typing). Rows sit under small uppercase headings:
   FROM THIS BRANCH, ON SCREEN, RECENT HERE (one MATCHES group while typing). Each row is 38px,
   rounded 8px, no border: an 18px type icon, the key in the terminal font (muted; accent when
@@ -60,6 +59,14 @@ initials on a 22% tint of a colour hashed from the person's name (ANSI 1 to 6).
   An uncached ticket shows its cached title, type and status at once, with placeholder bars for
   the rest until it arrives.
 - A failed read keeps you where you were, with a short red banner and "Try again".
+- Clicking the status lists the moves Jira offers from here, clicking the assignee lists "Me" and then
+  people who can take the ticket (type to search). ↑/↓ and Enter pick, a second Enter confirms, Esc
+  goes back a step. A move that needs a resolution (or another single choice) asks for it; one that
+  needs anything else says so and leaves it to Jira.
+- Comment opens a text box; ⌘↵ sends. Comments are plain text. Unsent text is kept per ticket. On a
+  service desk project it's added as an internal note, never to the customer.
+- After a change the ticket refetches. A refused change shows Jira's reason in the panel. If no answer
+  arrives, it says the change may have been saved, and never retries by itself.
 - Copy buttons show a tick and "Copied" for 1.4 s.
 - Without a config file, token or email (or with a token Jira rejects), a "Connect Jira Lens to
   Jira" card explains the two setup steps above the list.
@@ -74,11 +81,14 @@ initials on a 22% tint of a colour hashed from the person's name (ANSI 1 to 6).
   screen, `theme()`, `settings().font_family` for keys, `props().overlay` with `closeOverlay`,
   `cx.write_to_clipboard`, `cx.open_url`, `InputState`/`Input`, `ScrollHandle`, `.loop("opacity")`
   for placeholders and `.spin(900)` for spinners (no animation timers).
-- `jira.js`: the Jira client. Three GETs through `curl`: `/rest/api/3/issue/{key}`,
+- `jira.js`: the Jira client. The ticket reads are three GETs through `curl`: `/rest/api/3/issue/{key}`,
   `/rest/api/3/search/jql` with `key in (...)` for titles, and with `parent = KEY` for an epic's
   issues (up to 100). It converts Atlassian document format into blocks the popup styles:
   heading, paragraph (an all-bold short paragraph becomes a heading), list item with depth and
   number, code, table, rule, quote; media becomes "[attachment]".
+- The changes: `GET` and `POST /issue/{key}/transitions`, `GET /myself`, `GET /user/assignable/search`,
+  `PUT /issue/{key}/assignee` and `POST /issue/{key}/comment`. `node --test tests/` runs the client
+  against a stand-in `curl`.
 - Setup: `~/.config/jira-lens/config.json` with `site` and `email`; optional `tokenEnv` (default
   `JIRA_LENS_TOKEN`) and `keychainService` (default `jira-lens`). The token is an Atlassian API
   token from that environment variable, else the macOS Keychain item (whose account is the email

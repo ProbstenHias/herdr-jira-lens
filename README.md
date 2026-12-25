@@ -1,9 +1,9 @@
 # Jira Lens
 
-A [Herdr](https://herdr.dev) popup for reading Jira tickets without leaving the terminal. Press
+A [Herdr](https://herdr.dev) popup for reading and updating Jira tickets without leaving the terminal. Press
 Cmd+J and it lists the tickets for the terminal you're in: the key in its git branch, keys on its
 screen and tickets you read there before. Pick one to see its status, fields, description, an
-epic's issues, links and comments. It only reads from Jira (every request is a GET).
+epic's issues, links and comments. Click the status, the assignee or Comment to change the ticket.
 
 ![Jira Lens](preview.png)
 

@@ -1,4 +1,4 @@
-// Jira Lens's Jira client. Read-only: every request is a GET.
+// Jira Lens's Jira client: reads tickets, and moves, assigns and comments on them when asked.
 //
 // Setup lives in ~/.config/jira-lens/config.json:
 //   { "site": "https://your-team.atlassian.net", "email": "<your Jira email>" }
@@ -26,7 +26,7 @@ if [ -z "$email" ] && command -v security >/dev/null 2>&1; then
 fi
 [ -n "$tok" ] || { echo "no-token" >&2; exit 10; }
 [ -n "$email" ] || { echo "no-email" >&2; exit 11; }
-printf 'user = "%s:%s"\\n' "$email" "$tok" | curl -sS --max-time 20 --config - -H 'Accept: application/json' -w '\\n%{http_code}' "$4"
+printf 'user = "%s:%s"\\n' "$email" "$tok" | curl -sS --max-time 20 --config - -H 'Accept: application/json' -H 'Content-Type: application/json' -w '\\n%{http_code}' -X "$5" \${6:+--data-raw "$6"} "$4"
 `;
 
 export class JiraError extends Error {
@@ -49,19 +49,34 @@ export async function loadConfig() {
 
 export const site = () => config?.site ?? null;
 
-async function get(path) {
+const get = (path) => request("GET", path);
+
+// Jira's own words for a refused request, when it sent some.
+function reason(body) {
+  try {
+    const d = JSON.parse(body);
+    return [...(d.errorMessages ?? []), ...Object.values(d.errors ?? {})].join(" ");
+  } catch { return ""; }
+}
+
+async function request(method, path, payload) {
   const c = await loadConfig();
-  const r = await exec("sh", ["-c", CURL, "sh", c.tokenEnv, c.keychainService, c.email, c.site + path], { timeout: 25000 });
+  const r = await exec("sh", ["-c", CURL, "sh", c.tokenEnv, c.keychainService, c.email, c.site + path, method, payload ? JSON.stringify(payload) : ""], { timeout: 25000 });
   if (r.code === 10) throw new JiraError(`No Jira token. Set ${c.tokenEnv} for the Herdr app (launchctl setenv) or add the Keychain item "${c.keychainService}".`, "setup");
   if (r.code === 11) throw new JiraError(`No Jira email. Add "email" to ${CONFIG().replace(home(), "~")}.`, "setup");
-  if (r.code !== 0) throw new JiraError(`Couldn't reach Jira: ${r.stderr.trim().split("\n").pop() || `curl exited ${r.code}`}`);
+  if (r.code !== 0) {
+    const why = r.stderr.trim().split("\n").pop() || `curl exited ${r.code}`;
+    // A write can land even though its answer never arrived.
+    throw new JiraError(method === "GET" ? `Couldn't reach Jira: ${why}` : `No answer from Jira, so this may or may not have been saved. Check the ticket before trying again. (${why})`);
+  }
   const cut = r.stdout.lastIndexOf("\n");
   const status = Number(r.stdout.slice(cut + 1));
   const body = r.stdout.slice(0, cut);
   if (status === 401) throw new JiraError("Jira rejected the token (401). Check it's an API token for this email.", "auth");
-  if (status === 403) throw new JiraError("Jira refused the request (403).", "auth");
+  if (status === 403) throw new JiraError(`Jira refused the request (403). ${reason(body)}`.trim(), "auth");
   if (status === 404) throw new JiraError("Not found, or your account can't see it.", "missing");
-  if (status < 200 || status >= 300) throw new JiraError(`Jira returned HTTP ${status}.`);
+  if (status < 200 || status >= 300) throw new JiraError(reason(body) || `Jira returned HTTP ${status}.`);
+  if (method !== "GET") return null;
   try { return JSON.parse(body); } catch { throw new JiraError("Jira sent something that isn't JSON."); }
 }
 
@@ -200,3 +215,58 @@ export async function children(key) {
   const d = await get(`/rest/api/3/search/jql?jql=${jql}&fields=summary,status,issuetype,assignee&maxResults=100`);
   return { issues: (d.issues ?? []).map((i) => ({ ...brief(i), assignee: name(i.fields?.assignee) })), more: d.isLast === false };
 }
+
+// ── The writes ───────────────────────────────────────────────────────────────────────────────────
+
+const issuePath = (key) => {
+  if (!KEY.test(key)) throw new JiraError("That doesn't look like an issue key.");
+  return `/rest/api/3/issue/${encodeURIComponent(key.toUpperCase())}`;
+};
+
+// Where this issue can go from its current status. `needs` are the fields Jira insists on for that
+// move; each has `options` when it's a plain choice (a resolution, say), else null.
+export async function transitions(key) {
+  const d = await get(`${issuePath(key)}/transitions?expand=transitions.fields`);
+  return (d.transitions ?? []).map((x) => ({
+    id: x.id,
+    name: x.name,
+    status: x.to?.name ?? x.name,
+    statusCategory: x.to?.statusCategory?.key ?? null,
+    needs: Object.entries(x.fields ?? {}).filter(([, f]) => f.required && !f.hasDefaultValue).map(([id, f]) => ({
+      id, name: f.name ?? id,
+      options: f.schema?.type !== "array" && f.allowedValues?.length ? f.allowedValues.map((v) => ({ id: v.id, name: v.name ?? v.value ?? v.id })) : null,
+    })),
+  }));
+}
+
+// `fields` holds the choices for the transition's `needs`: { resolution: { id: "1" } }.
+export const transition = (key, id, fields = {}) =>
+  request("POST", `${issuePath(key)}/transitions`, { transition: { id }, ...(Object.keys(fields).length ? { fields } : {}) });
+
+const person = (u) => ({ id: u.accountId, name: u.displayName ?? u.accountId, email: u.emailAddress ?? null });
+
+export const me = async () => person(await get("/rest/api/3/myself"));
+
+export async function assignable(key, query) {
+  issuePath(key); // checks the key
+  const d = await get(`/rest/api/3/user/assignable/search?issueKey=${key.toUpperCase()}&query=${encodeURIComponent(query)}&maxResults=8`);
+  return d.map(person);
+}
+
+export const assign = (key, accountId) => request("PUT", `${issuePath(key)}/assignee`, { accountId });
+
+// On a service desk project a plain comment goes to the customer.
+export const isServiceDesk = async (key) => (await get(`${issuePath(key)}?fields=project`)).fields?.project?.projectTypeKey === "service_desk";
+
+// Plain text to Atlassian document format: blank lines split paragraphs, single ones are line breaks.
+function adf(s) {
+  const paragraphs = s.replaceAll("\r\n", "\n").trim().split(/\n\s*\n/);
+  return { type: "doc", version: 1, content: paragraphs.map((p) => ({
+    type: "paragraph",
+    content: p.split("\n").flatMap((line, n) => [...(n ? [{ type: "hardBreak" }] : []), ...(line ? [{ type: "text", text: line }] : [])]),
+  })) };
+}
+
+// `internal` keeps the comment from the customer on a service desk project.
+export const comment = (key, body, { internal = false } = {}) =>
+  request("POST", `${issuePath(key)}/comment`, { body: adf(body), ...(internal ? { properties: [{ key: "sd.public.comment", value: { internal: true } }] } : {}) });
