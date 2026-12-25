@@ -67,6 +67,9 @@ initials on a 22% tint of a colour hashed from the person's name (ANSI 1 to 6).
   service desk project it's added as an internal note, never to the customer.
 - After a change the ticket refetches. A refused change shows Jira's reason in the panel. If no answer
   arrives, it says the change may have been saved, and never retries by itself.
+- As a layout's pane header (`pane.js`), it shows the chat's tickets after the program's name: the
+  terminal's `jira` label, then the branch key. Up to 4, then "+n"; titles show with 1 or 2. Clicking
+  one opens it in the popup. Titles and statuses refresh every minute while the tab is shown.
 - Copy buttons show a tick and "Copied" for 1.4 s.
 - Without a config file, token or email (or with a token Jira rejects), a "Connect Jira Lens to
   Jira" card explains the two setup steps above the list.

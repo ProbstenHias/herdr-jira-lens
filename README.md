@@ -39,6 +39,17 @@ Atlassian account ID (the last part of their Jira profile URL). Typing a name st
 Until it can reach Jira, the popup shows a card with these steps. [RECIPE.md](RECIPE.md) has the
 full design and behaviour. Jira Cloud only.
 
+## Tickets above each chat
+
+Set the pane header's mod to `jira-lens` in your layout to show a chat's tickets above it:
+
+```json
+"pane": { "header": { "content": { "mod": "jira-lens" }, "height": 32 } }
+```
+
+It shows the key in the pane's git branch and the keys in the terminal's `jira` label. Have your
+agent set the label: `hc label $HC_TERMINAL_ID jira=PROJ-1,PROJ-2` (`jira=` clears it).
+
 ## License
 
 MIT. Icons are from [Lucide](https://lucide.dev) (ISC), see

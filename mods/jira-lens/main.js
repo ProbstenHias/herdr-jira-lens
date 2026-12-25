@@ -11,8 +11,9 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, ScrollHandle } from "gpui-base";
-import { hc, theme, props, closeOverlay, checking, focused, panes, settings } from "herdr";
+import { hc, theme, props, closeOverlay, checking, focused, panes, settings, window, run } from "herdr";
 import * as jira from "./jira.js";
+import { paneHeader, chatKeys, myPane } from "./pane.js";
 
 // Branches and typed text: any key, e.g. feature/PROJ-12-fix-x.
 const KEY = /\b([A-Za-z][A-Za-z0-9]{1,9}-\d{1,7})\b/g;
@@ -89,6 +90,7 @@ const CAT_ORDER = { indeterminate: 0, new: 1, done: 2 };
 
 export default class JiraLens extends View {
   init(_props, cx) {
+    if (props()?.pane) return this.initPane(cx);
     this.missing = new Set(); // suggestion keys Jira didn't return
     this.refreshing = null; // key refetching behind a cached view
     this.issue = null;
@@ -114,6 +116,32 @@ export default class JiraLens extends View {
     if (checking()) return;
     cx.spawn(async (cx) => { try { await jira.loadConfig(); } catch (e) { this.noteSetup(e); cx.notify(); } });
     this.discover(cx);
+    // Opened from a ticket in a chat's header.
+    const { open } = store();
+    store().open = null;
+    if (open) this.read(open, cx);
+  }
+
+  // As a pane header (see pane.js): keeps the shown chat's ticket titles and statuses fresh.
+  initPane(cx) {
+    if (checking()) return;
+    this.asked = new Map();
+    this.refreshPane(cx);
+    cx.timer.every(5000, (cx) => this.refreshPane(cx));
+  }
+
+  refreshPane(cx) {
+    const p = myPane(), now = Date.now(), titles = store().titles;
+    if (!p || p.tab !== focused()?.tab || !window()?.visible) return;
+    const old = (at) => now - (at ?? 0) > FRESH;
+    const todo = chatKeys(p, keysIn).filter((k) => old(titles.get(k)?.at) && old(this.asked.get(k)));
+    if (!todo.length) return;
+    for (const k of todo) this.asked.set(k, now);
+    cx.spawn(async (cx) => {
+      // Without an answer the header still shows the keys; the popup explains what's wrong.
+      try { for (const d of await jira.summaries(todo)) titles.set(d.key, { ...d, at: Date.now() }); } catch {}
+      cx.notify();
+    });
   }
 
   // The ticket for the focused pane: its branch first, else what the screen shows, else recent.
@@ -911,6 +939,13 @@ export default class JiraLens extends View {
 
   render() {
     const t = theme();
+    if (props()?.pane) return paneHeader({
+      keys: chatKeys(myPane(), keysIn), titles: store().titles, hovered: this.hovered,
+      dot: (d) => this.dot(t, this.statusColor(t, d.status, d.statusCategory), d.statusCategory === "done"),
+      // Through the store, not props: localStorage is per props, and drafts should be the same everywhere.
+      open: (key) => { store().open = key; run("mod.open", { name: "jira-lens" }); },
+      onHover: (on, cx) => { this.hovered = on; cx.notify(); },
+    });
     const i = this.issue;
     const typing = Boolean(this.input.value().trim());
     const previewing = !i && Boolean(this.loading) && !typing;
