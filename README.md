@@ -47,8 +47,8 @@ Set the pane header's mod to `jira-lens` in your layout to show a chat's tickets
 "pane": { "header": { "content": { "mod": "jira-lens" }, "height": 32 } }
 ```
 
-Press ⌘S on a ticket in the popup to pin it to the chat, and again to unpin it. The key in the pane's
-git branch shows by itself. Pins are the terminal's `jira` label, so an agent can set them too: `hc label $HC_TERMINAL_ID jira=PROJ-1,PROJ-2` (`jira=` clears it).
+It shows the tickets Cmd+J lists for that terminal: the key in its git branch, tickets that were on its
+screen, and ones you read there.
 
 ## License
 

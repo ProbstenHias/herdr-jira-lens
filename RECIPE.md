@@ -67,11 +67,11 @@ initials on a 22% tint of a colour hashed from the person's name (ANSI 1 to 6).
   service desk project it's added as an internal note, never to the customer.
 - After a change the ticket refetches. A refused change shows Jira's reason in the panel. If no answer
   arrives, it says the change may have been saved, and never retries by itself.
-- ⌘S (or "Pin to chat") pins the open ticket or the highlighted row to this terminal, or unpins it.
-  Pins are the terminal's `jira` label and get their own group in the list.
-- As a layout's pane header (`pane.js`), it shows the chat's tickets after the program's name: the
-  terminal's `jira` label, then the branch key. Up to 4, then "+n"; titles show with 1 or 2. Clicking
-  one opens it in the popup. Titles and statuses refresh every minute while the tab is shown.
+- As a layout's pane header (`pane.js`), it shows the tickets the popup lists for that
+  terminal after the program's name: as many as fit, then "+n"; titles show with 1 or 2. Clicking one
+  opens it in the popup. It rereads the screen every 5 s, and titles and statuses every minute.
+- Each terminal remembers the last 6 real tickets seen on its screen, so they stay listed (SEEN IN THIS
+  CHAT) after they scroll away.
 - Copy buttons show a tick and "Copied" for 1.4 s.
 - Without a config file, token or email (or with a token Jira rejects), a "Connect Jira Lens to
   Jira" card explains the two setup steps above the list.
@@ -99,7 +99,7 @@ initials on a 22% tint of a colour hashed from the person's name (ANSI 1 to 6).
   token from that environment variable, else the macOS Keychain item (whose account is the email
   when the config has none).
 - Cache in the mod's `localStorage`: `store` (25 tickets, 200 titles, 25 child lists, newest
-  kept), `recentByTerminal` and `screenByTerminal` (12 recent keys and the last 6 screen keys per
+  kept), and in Herdr's shared state `jira-lens.chats` (12 recent keys and the last 6 seen per
   terminal, 40 terminals). The store also lives on `globalThis` under
   `Symbol.for("jira-lens.store.v1")` so reopening doesn't parse it again.
 - Icons: 24px Lucide-style stroke SVGs in the mod folder (search, chevrons, check, clock, copy,

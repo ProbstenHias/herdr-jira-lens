@@ -4,7 +4,6 @@
 //   Enter        read the typed key, or the highlighted suggestion
 //   Cmd+Enter    open the ticket in Jira
 //   Cmd+R        refetch
-//   Cmd+S        pin the ticket (or the highlighted row) above this chat, or unpin it
 //   Esc          back to the previous ticket, then close
 //   ← or ⌘[      back (← only when nothing is typed)
 //   Click the status, the assignee or Comment to change the ticket.
@@ -12,9 +11,10 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, ScrollHandle } from "gpui-base";
-import { hc, theme, props, closeOverlay, checking, focused, panes, settings, window, run } from "herdr";
+import { hc, theme, props, closeOverlay, checking, focused, panes, settings, window, run, shared, setShared } from "herdr";
 import * as jira from "./jira.js";
-import { paneHeader, chatKeys, pinnedKeys, myPane } from "./pane.js";
+import { paneHeader, myPane } from "./pane.js";
+import { mergeSeen } from "./seen.js";
 
 // Branches and typed text: any key, e.g. feature/PROJ-12-fix-x.
 const KEY = /\b([A-Za-z][A-Za-z0-9]{1,9}-\d{1,7})\b/g;
@@ -59,19 +59,25 @@ const keysIn = (text, { upper = false } = {}) => {
   }
   return [...seen];
 };
-// Recent tickets per terminal, so one agent's tickets don't show up in another's list.
-// { terminal: { at, keys } }. Ticket contents (store) stay shared: a ticket reads the same anywhere.
-const recentAll = () => { try { const v = JSON.parse(localStorage.getItem("recentByTerminal") ?? "{}"); return v && typeof v === "object" && !Array.isArray(v) ? v : {}; } catch { return {}; } };
-const recent = (term) => (term && recentAll()[term]?.keys) || [];
-// Keys last seen on each terminal's screen, shown at once next time while the screen is reread.
-const screenAll = () => { try { const v = JSON.parse(localStorage.getItem("screenByTerminal") ?? "{}"); return v && typeof v === "object" && !Array.isArray(v) ? v : {}; } catch { return {}; } };
-const screenSeen = (term) => (term && screenAll()[term]?.keys) || [];
-function rememberScreen(term, keys) {
-  const all = screenAll();
-  all[term] = { at: Date.now(), keys };
-  const keep = Object.entries(all).sort((a, b) => b[1].at - a[1].at).slice(0, 40);
-  try { localStorage.setItem("screenByTerminal", JSON.stringify(Object.fromEntries(keep))); } catch {}
+// The tickets of each terminal, so one agent's don't show up in another's list: { terminal: { at, seen,
+// recent } }. `seen` were on its screen, `recent` were read there. In Herdr's shared state, since the
+// popup and the headers above the chats each have their own localStorage.
+const chats = () => shared("jira-lens.chats") ?? {};
+const chat = (term) => ({ seen: [], recent: [], ...chats()[term] });
+function saveChat(term, change) {
+  const all = { ...chats(), [term]: { ...chat(term), ...change, at: Date.now() } };
+  setShared("jira-lens.chats", Object.fromEntries(Object.entries(all).sort((a, b) => b[1].at - a[1].at).slice(0, 40)));
 }
+// Only keys Jira knows are remembered, so an example like ABC-123 doesn't push out a real ticket.
+function rememberSeen(term, keys) {
+  const before = chat(term).seen, next = mergeSeen(before, keys.filter((k) => store().titles.has(k)));
+  if (next.join() !== before.join()) saveChat(term, { seen: next });
+}
+async function screenKeys(term) {
+  const r = await hc(["read", term, "--lines", "300"]);
+  return r.code === 0 ? keysIn(r.stdout, { upper: true }).slice(-6).reverse() : null;
+}
+const branchKey = (pane) => (pane?.branch ? keysIn(pane.branch)[0] : null);
 
 // Unsent comments by ticket, so closing the popup doesn't lose one.
 const drafts = () => { try { return JSON.parse(localStorage.getItem("drafts") ?? "{}") ?? {}; } catch { return {}; } };
@@ -123,7 +129,7 @@ export default class JiraLens extends View {
     if (open) this.read(open, cx);
   }
 
-  // As a pane header (see pane.js): keeps the shown chat's ticket titles and statuses fresh.
+  // As a pane header (see pane.js): keeps the chat's tickets, and their titles and statuses, up to date.
   initPane(cx) {
     if (checking()) return;
     this.asked = new Map();
@@ -131,16 +137,27 @@ export default class JiraLens extends View {
     cx.timer.every(5000, (cx) => this.refreshPane(cx));
   }
 
+  // The same tickets the popup lists.
+  chatKeys(p) {
+    const { seen, recent } = chat(p?.terminal), branch = branchKey(p);
+    return [...new Set([...(branch ? [branch] : []), ...seen, ...recent])];
+  }
+
   refreshPane(cx) {
-    const p = myPane(), now = Date.now(), titles = store().titles;
-    if (!p || p.tab !== focused()?.tab || !window()?.visible) return;
-    const old = (at) => now - (at ?? 0) > FRESH;
-    const todo = chatKeys(p, keysIn).filter((k) => old(titles.get(k)?.at) && old(this.asked.get(k)));
-    if (!todo.length) return;
-    for (const k of todo) this.asked.set(k, now);
+    const p = myPane();
+    // A chat in another tab is only read while its agent is writing.
+    if (this.reading || !p?.terminal || !window()?.visible || (p.tab !== focused()?.tab && p.status !== "working")) return;
+    this.reading = true;
     cx.spawn(async (cx) => {
-      // Without an answer the header still shows the keys; the popup explains what's wrong.
-      try { for (const d of await jira.summaries(todo)) titles.set(d.key, { ...d, at: Date.now() }); } catch {}
+      try {
+        const now = Date.now(), titles = store().titles, keys = (await screenKeys(p.terminal)) ?? [];
+        const old = (at) => now - (at ?? 0) > FRESH;
+        const todo = [...new Set([...this.chatKeys(p), ...keys])].filter((k) => old(titles.get(k)?.at) && old(this.asked.get(k)));
+        for (const k of todo) this.asked.set(k, now);
+        if (todo.length) for (const d of await jira.summaries(todo)) titles.set(d.key, { ...d, at: Date.now() });
+        rememberSeen(p.terminal, keys);
+      } catch {} // the header keeps what it had; the popup explains what's wrong
+      this.reading = false;
       cx.notify();
     });
   }
@@ -151,21 +168,21 @@ export default class JiraLens extends View {
     this.term = f?.terminal ?? null;
     const term = this.term;
     const pane = f?.pane ? panes().find((p) => p.pane === f.pane) : null;
-    const fromBranch = pane?.branch ? keysIn(pane.branch)[0] : null;
-    // Rows in order: branch, on screen, recent. The first frame uses what this terminal showed last
-    // time; `hc read` can take seconds on a terminal it hasn't read lately, so it only refreshes them.
-    const rows = (screenKeys) => {
-      const pins = pinnedKeys(term, keysIn).filter((k) => k !== fromBranch);
-      const seen = screenKeys.filter((k) => k !== fromBranch && !pins.includes(k));
+    const fromBranch = branchKey(pane);
+    // Rows in order: branch, on screen, seen before, recent. The first frame uses what's remembered;
+    // `hc read` can take seconds on a terminal it hasn't read lately, so it only refreshes them.
+    const rows = (now) => {
+      const seen = now.filter((k) => k !== fromBranch);
       const onScreen = new Set(seen);
+      const before = chat(term).seen.filter((k) => k !== fromBranch && !onScreen.has(k));
       return [
         ...(fromBranch ? [{ key: fromBranch, why: "branch" }] : []),
-        ...pins.map((key) => ({ key, why: "pinned" })),
         ...seen.map((key) => ({ key, why: "on screen" })),
-        ...recent(term).filter((k) => k !== fromBranch && !onScreen.has(k) && !pins.includes(k)).map((key) => ({ key, why: "recent" })),
+        ...before.map((key) => ({ key, why: "seen" })),
+        ...chat(term).recent.filter((k) => k !== fromBranch && !onScreen.has(k) && !before.includes(k)).map((key) => ({ key, why: "recent" })),
       ];
     };
-    this.suggest = rows(screenSeen(term));
+    this.suggest = rows([]);
     // The branch ticket is the first, highlighted row (Enter opens it), fetched quietly so that's instant.
     if (fromBranch) this.warm(fromBranch, cx);
     this.prefetch(cx);
@@ -173,10 +190,9 @@ export default class JiraLens extends View {
     this.discovering = true;
     cx.spawn(async (cx) => {
       try {
-        const r = await hc(["read", term, "--lines", "300"]);
-        if (r.code === 0) {
-          const keys = keysIn(r.stdout, { upper: true }).slice(-6).reverse();
-          rememberScreen(term, keys);
+        const keys = await screenKeys(term);
+        if (keys) {
+          rememberSeen(term, keys);
           // If you've already arrowed to a row, keep it highlighted; otherwise the top row is.
           const was = this.visible()[this.at]?.key;
           this.suggest = rows(keys);
@@ -190,24 +206,6 @@ export default class JiraLens extends View {
     });
   }
 
-
-  pinned(key) { return pinnedKeys(this.term, keysIn).includes(key); }
-
-  // Pins live in the terminal's `jira` label, so the chat's header and its agent see the same list.
-  togglePin(key, cx) {
-    if (!key || !this.term || this.pinning) return;
-    this.pinning = true;
-    const now = pinnedKeys(this.term, keysIn);
-    const next = now.includes(key) ? now.filter((k) => k !== key) : [...now, key];
-    cx.spawn(async (cx) => {
-      try {
-        const r = await hc(["label", this.term, `jira=${next.join(",")}`]);
-        if (r.code !== 0) throw new Error(r.stderr.trim());
-      } catch (e) { this.error = `Couldn't change the pins: ${e?.message ?? e}`; }
-      this.pinning = false;
-      cx.notify();
-    });
-  }
 
   // Titles and statuses for the suggestion list, in one Jira search. Read-only.
   prefetch(cx) {
@@ -320,10 +318,7 @@ export default class JiraLens extends View {
   // Recent lists only tickets that opened.
   remember(key) {
     if (!this.term) return;
-    const all = recentAll();
-    all[this.term] = { at: Date.now(), keys: [key, ...recent(this.term).filter((k) => k !== key)].slice(0, 12) };
-    const keep = Object.entries(all).sort((a, b) => b[1].at - a[1].at).slice(0, 40);
-    try { localStorage.setItem("recentByTerminal", JSON.stringify(Object.fromEntries(keep))); } catch {}
+    saveChat(this.term, { recent: [key, ...chat(this.term).recent.filter((k) => k !== key)].slice(0, 12) });
   }
 
   back(cx) {
@@ -800,10 +795,6 @@ export default class JiraLens extends View {
         .child(h_flex().id("b-comment").flex_none().h(28).px(10).items_center().rounded(7).border_1().border_color(t.input ?? t.border).bg(t.raised ?? t.popover).cursor_pointer().hover((s) => s.bg(t.hover))
           .on_click((_e, cx) => { cx.stop_propagation(); this.startAct("comment", cx); })
           .child(div().text_size(12).font_medium().text_color(t.foreground).child("Comment")))
-        .when(Boolean(this.term), (el) => el.child(h_flex().id("b-pin").flex_none().h(28).px(10).items_center().rounded(7).border_1().border_color(t.input ?? t.border).bg(t.raised ?? t.popover).cursor_pointer().hover((s) => s.bg(t.hover))
-          .tooltip(this.pinned(i.key) ? "Remove it from the top of this chat (⌘S)" : "Show it above this chat (⌘S)")
-          .on_click((_e, cx) => { cx.stop_propagation(); this.togglePin(i.key, cx); })
-          .child(div().text_size(12).font_medium().text_color(this.pinned(i.key) ? t.accent : t.foreground).child(this.pinned(i.key) ? "Unpin" : "Pin to chat"))))
         .child(div().flex_1())
         .child(h_flex().id("b-refresh").gap(5).items_center().px(7).h(28).rounded(7).cursor_pointer().hover((s) => s.bg(t.hover))
           .tooltip(`Refetch (⌘R).${i.updated ? ` Changed in Jira ${ago(i.updated)}.` : ""}`)
@@ -911,7 +902,7 @@ export default class JiraLens extends View {
   // The list in groups (branch, on screen, recent), or one "Matches" group while typing.
   groups() {
     const typing = Boolean(this.input.value().trim());
-    const names = { branch: "From this branch", pinned: "Pinned to this chat", "on screen": "On screen", recent: "Recent here" };
+    const names = { branch: "From this branch", "on screen": "On screen", seen: "Seen in this chat", recent: "Recent here" };
     const out = [];
     this.visible().forEach((s, n) => {
       const title = typing ? "Matches" : names[s.why] ?? s.why;
@@ -965,7 +956,8 @@ export default class JiraLens extends View {
   render() {
     const t = theme();
     if (props()?.pane) return paneHeader({
-      keys: chatKeys(myPane(), keysIn), titles: store().titles, hovered: this.hovered,
+      keys: this.chatKeys(myPane()), titles: store().titles, hovered: this.hovered, width: this.width,
+      onWidth: (width, cx) => { if (width !== this.width) { this.width = width; cx.notify(); } },
       dot: (d) => this.dot(t, this.statusColor(t, d.status, d.statusCategory), d.statusCategory === "done"),
       // Through the store, not props: localStorage is per props, and drafts should be the same everywhere.
       open: (key) => { store().open = key; run("mod.open", { name: "jira-lens" }); },
@@ -986,7 +978,6 @@ export default class JiraLens extends View {
         if (k === "enter" && mod && i) { cx.open_url(i.url); cx.stop_propagation(); return; }
         // Enter on the list works wherever focus is (a click moves it off the field).
         if (k === "enter" && !mod && (!i || typing)) { this.submit(cx); cx.stop_propagation(); return; }
-        if (k === "s" && mod) { this.togglePin(i && !typing ? i.key : this.visible()[this.at]?.key, cx); cx.stop_propagation(); return; }
         if (k === "r" && mod && i) { this.read(i.key, cx, { force: true }); cx.stop_propagation(); return; }
         if (k === "down" || k === "up") this.moved = true;
         if (k === "down") this.at = Math.min(this.visible().length - 1, this.at + 1);
@@ -1031,7 +1022,6 @@ export default class JiraLens extends View {
       .child(h_flex().h(34).flex_none().px(16).gap(16).items_center().border_t_1().border_color(t.border).bg(t.chrome ?? t.popover)
         .child(this.keycap(t, "↵", "read"))
         .child(this.keycap(t, "↑↓", "choose"))
-        .child(this.keycap(t, "⌘S", "pin"))
         .when(Boolean(i), (el) => el.child(this.keycap(t, "⌘↵", "open in Jira")).child(this.keycap(t, "⌘R", "refresh")))
         .child(div().flex_1())
         .when(this.stack.length > 0, (el) => el.child(this.keycap(t, "←", "back")))

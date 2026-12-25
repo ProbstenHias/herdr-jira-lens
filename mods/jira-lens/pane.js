@@ -1,14 +1,11 @@
 // The header above a chat, with the Jira tickets it's working on. Used as a layout's pane header:
 //   "pane": { "header": { "content": { "mod": "jira-lens" } } }
-// Tickets come from the terminal's `jira` label (pinned in the popup, or set by an agent with
-// `hc label t7 jira=PROJ-1,PROJ-2`) and its git branch. Click one to read it. The rest is adapted from Herdr's `sheet-pane` header
+// They're the ones the popup lists for this terminal. Click one to read it. The rest is adapted from Herdr's `sheet-pane` header
 // (github.com/herdrdev/herdr-app, Apache-2.0; see THIRD_PARTY.md).
 
 import { div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { panes, terminals, props, run, theme, home } from "herdr";
-
-const SHOWN = 4;
+import { panes, props, run, theme, home } from "herdr";
 
 function icon(p, size, color) {
   if (!p?.icon) return null;
@@ -34,13 +31,6 @@ function programInk(theme, background) {
 
 export const myPane = () => panes().find((p) => p.pane === props()?.pane);
 
-export const pinnedKeys = (terminal, keysIn) => keysIn(terminals().find((x) => x.address === terminal)?.labels?.jira ?? "");
-
-// The pinned tickets first, then the branch's.
-export function chatKeys(p, keysIn) {
-  return [...new Set([...pinnedKeys(p?.terminal, keysIn), ...keysIn(p?.branch ?? "").slice(0, 1)])];
-}
-
 function button(t, id, name, command, args) {
   return div().id(id).p(3).rounded(4).text_color(t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground))
     .on_click((_e, cx) => { cx.stop_propagation(); run(command, args); })
@@ -48,7 +38,7 @@ function button(t, id, name, command, args) {
 }
 
 // `titles` is what's known per key; `dot(info)` draws a ticket's status, `open(key)` reads it.
-export function paneHeader({ keys, titles, dot, open, hovered, onHover }) {
+export function paneHeader({ keys, titles, dot, open, hovered, onHover, width, onWidth }) {
   const p = myPane();
   if (!p) return div();
   const pane = p.pane, st = p.status, background = p.program_background;
@@ -57,6 +47,8 @@ export function paneHeader({ keys, titles, dot, open, hovered, onHover }) {
   const title = p.title && p.title !== p.terminal && !/^t\d+$/.test(p.title) ? p.title : null;
   const name = p.name || ((p.program?.agent || p.program?.shell) && p.program.name) || title || p.program?.name || "terminal";
   const pic = icon(p.program, 14, p.focused ? t.foreground : t.dim);
+  // As many as fit beside the name, status and buttons.
+  const shown = Math.max(1, Math.floor(((width ?? 900) - 420) / 115));
   const chip = (key) => {
     const d = titles.get(key);
     return h_flex().id(`ph-jira-${pane}-${key}`).h(22).px(8).gap(6).items_center().rounded(6).bg(t.hover).cursor_pointer().min_w(0)
@@ -70,11 +62,12 @@ export function paneHeader({ keys, titles, dot, open, hovered, onHover }) {
   return h_flex().id(`pane-head-${pane}`).size_full().px(14).gap(8).items_center().text_size(12.5)
     .when(!background, (el) => el.bg(t.background))
     .on_hover((on, cx) => onHover(on, cx))
+    .on_size_change((size, cx) => onWidth(size.width, cx))
     .on_click(() => run("pane.focus", { pane }))
     .when(Boolean(pic), (el) => el.child(div().flex_none().opacity(p.focused || background ? 1 : 0.6).child(pic)))
     .child(div().flex_none().truncate().max_w(260).font_medium().text_color(p.focused ? t.foreground : t.muted).child(name))
-    .children(keys.slice(0, SHOWN).map(chip))
-    .when(keys.length > SHOWN, (el) => el.child(div().id(`ph-jira-more-${pane}`).flex_none().text_size(11.5).text_color(t.dim).tooltip(keys.slice(SHOWN).join(", ")).child(`+${keys.length - SHOWN}`)))
+    .children(keys.slice(0, shown).map(chip))
+    .when(keys.length > shown, (el) => el.child(div().id(`ph-jira-more-${pane}`).flex_none().text_size(11.5).text_color(t.dim).tooltip(keys.slice(shown).join(", ")).child(`+${keys.length - shown}`)))
     .when(p.zoomed, (el) => el.child(h_flex().id(`ph-zoomed-${pane}`).flex_none().h(20).px(7).gap(5).items_center().rounded(6)
       .bg(t.hover).text_size(11).font_medium().text_color(t.accent).cursor_pointer().tooltip("Show all panes")
       .on_click((_e, cx) => { cx.stop_propagation(); run("pane.zoom", { pane }); })
