@@ -4,6 +4,7 @@
 //   Enter        read the typed key, or the highlighted suggestion
 //   Cmd+Enter    open the ticket in Jira
 //   Cmd+R        refetch
+//   Cmd+S        pin the ticket (or the highlighted row) above this chat, or unpin it
 //   Esc          back to the previous ticket, then close
 //   ← or ⌘[      back (← only when nothing is typed)
 //   Click the status, the assignee or Comment to change the ticket.
@@ -13,7 +14,7 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, ScrollHandle } from "gpui-base";
 import { hc, theme, props, closeOverlay, checking, focused, panes, settings, window, run } from "herdr";
 import * as jira from "./jira.js";
-import { paneHeader, chatKeys, myPane } from "./pane.js";
+import { paneHeader, chatKeys, pinnedKeys, myPane } from "./pane.js";
 
 // Branches and typed text: any key, e.g. feature/PROJ-12-fix-x.
 const KEY = /\b([A-Za-z][A-Za-z0-9]{1,9}-\d{1,7})\b/g;
@@ -154,12 +155,14 @@ export default class JiraLens extends View {
     // Rows in order: branch, on screen, recent. The first frame uses what this terminal showed last
     // time; `hc read` can take seconds on a terminal it hasn't read lately, so it only refreshes them.
     const rows = (screenKeys) => {
-      const seen = screenKeys.filter((k) => k !== fromBranch);
+      const pins = pinnedKeys(term, keysIn).filter((k) => k !== fromBranch);
+      const seen = screenKeys.filter((k) => k !== fromBranch && !pins.includes(k));
       const onScreen = new Set(seen);
       return [
         ...(fromBranch ? [{ key: fromBranch, why: "branch" }] : []),
+        ...pins.map((key) => ({ key, why: "pinned" })),
         ...seen.map((key) => ({ key, why: "on screen" })),
-        ...recent(term).filter((k) => k !== fromBranch && !onScreen.has(k)).map((key) => ({ key, why: "recent" })),
+        ...recent(term).filter((k) => k !== fromBranch && !onScreen.has(k) && !pins.includes(k)).map((key) => ({ key, why: "recent" })),
       ];
     };
     this.suggest = rows(screenSeen(term));
@@ -187,6 +190,24 @@ export default class JiraLens extends View {
     });
   }
 
+
+  pinned(key) { return pinnedKeys(this.term, keysIn).includes(key); }
+
+  // Pins live in the terminal's `jira` label, so the chat's header and its agent see the same list.
+  togglePin(key, cx) {
+    if (!key || !this.term || this.pinning) return;
+    this.pinning = true;
+    const now = pinnedKeys(this.term, keysIn);
+    const next = now.includes(key) ? now.filter((k) => k !== key) : [...now, key];
+    cx.spawn(async (cx) => {
+      try {
+        const r = await hc(["label", this.term, `jira=${next.join(",")}`]);
+        if (r.code !== 0) throw new Error(r.stderr.trim());
+      } catch (e) { this.error = `Couldn't change the pins: ${e?.message ?? e}`; }
+      this.pinning = false;
+      cx.notify();
+    });
+  }
 
   // Titles and statuses for the suggestion list, in one Jira search. Read-only.
   prefetch(cx) {
@@ -779,6 +800,10 @@ export default class JiraLens extends View {
         .child(h_flex().id("b-comment").flex_none().h(28).px(10).items_center().rounded(7).border_1().border_color(t.input ?? t.border).bg(t.raised ?? t.popover).cursor_pointer().hover((s) => s.bg(t.hover))
           .on_click((_e, cx) => { cx.stop_propagation(); this.startAct("comment", cx); })
           .child(div().text_size(12).font_medium().text_color(t.foreground).child("Comment")))
+        .when(Boolean(this.term), (el) => el.child(h_flex().id("b-pin").flex_none().h(28).px(10).items_center().rounded(7).border_1().border_color(t.input ?? t.border).bg(t.raised ?? t.popover).cursor_pointer().hover((s) => s.bg(t.hover))
+          .tooltip(this.pinned(i.key) ? "Remove it from the top of this chat (⌘S)" : "Show it above this chat (⌘S)")
+          .on_click((_e, cx) => { cx.stop_propagation(); this.togglePin(i.key, cx); })
+          .child(div().text_size(12).font_medium().text_color(this.pinned(i.key) ? t.accent : t.foreground).child(this.pinned(i.key) ? "Unpin" : "Pin to chat"))))
         .child(div().flex_1())
         .child(h_flex().id("b-refresh").gap(5).items_center().px(7).h(28).rounded(7).cursor_pointer().hover((s) => s.bg(t.hover))
           .tooltip(`Refetch (⌘R).${i.updated ? ` Changed in Jira ${ago(i.updated)}.` : ""}`)
@@ -886,7 +911,7 @@ export default class JiraLens extends View {
   // The list in groups (branch, on screen, recent), or one "Matches" group while typing.
   groups() {
     const typing = Boolean(this.input.value().trim());
-    const names = { branch: "From this branch", "on screen": "On screen", recent: "Recent here" };
+    const names = { branch: "From this branch", pinned: "Pinned to this chat", "on screen": "On screen", recent: "Recent here" };
     const out = [];
     this.visible().forEach((s, n) => {
       const title = typing ? "Matches" : names[s.why] ?? s.why;
@@ -961,6 +986,7 @@ export default class JiraLens extends View {
         if (k === "enter" && mod && i) { cx.open_url(i.url); cx.stop_propagation(); return; }
         // Enter on the list works wherever focus is (a click moves it off the field).
         if (k === "enter" && !mod && (!i || typing)) { this.submit(cx); cx.stop_propagation(); return; }
+        if (k === "s" && mod) { this.togglePin(i && !typing ? i.key : this.visible()[this.at]?.key, cx); cx.stop_propagation(); return; }
         if (k === "r" && mod && i) { this.read(i.key, cx, { force: true }); cx.stop_propagation(); return; }
         if (k === "down" || k === "up") this.moved = true;
         if (k === "down") this.at = Math.min(this.visible().length - 1, this.at + 1);
@@ -1005,6 +1031,7 @@ export default class JiraLens extends View {
       .child(h_flex().h(34).flex_none().px(16).gap(16).items_center().border_t_1().border_color(t.border).bg(t.chrome ?? t.popover)
         .child(this.keycap(t, "↵", "read"))
         .child(this.keycap(t, "↑↓", "choose"))
+        .child(this.keycap(t, "⌘S", "pin"))
         .when(Boolean(i), (el) => el.child(this.keycap(t, "⌘↵", "open in Jira")).child(this.keycap(t, "⌘R", "refresh")))
         .child(div().flex_1())
         .when(this.stack.length > 0, (el) => el.child(this.keycap(t, "←", "back")))

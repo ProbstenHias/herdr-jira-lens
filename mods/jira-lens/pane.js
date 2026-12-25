@@ -1,7 +1,7 @@
 // The header above a chat, with the Jira tickets it's working on. Used as a layout's pane header:
 //   "pane": { "header": { "content": { "mod": "jira-lens" } } }
-// Tickets come from the terminal's `jira` label (`hc label t7 jira=PROJ-1,PROJ-2`, set by the agent
-// in it) and its git branch. Click one to read it. The rest is adapted from Herdr's `sheet-pane` header
+// Tickets come from the terminal's `jira` label (pinned in the popup, or set by an agent with
+// `hc label t7 jira=PROJ-1,PROJ-2`) and its git branch. Click one to read it. The rest is adapted from Herdr's `sheet-pane` header
 // (github.com/herdrdev/herdr-app, Apache-2.0; see THIRD_PARTY.md).
 
 import { div, svg, image } from "gpui-kit";
@@ -34,10 +34,11 @@ function programInk(theme, background) {
 
 export const myPane = () => panes().find((p) => p.pane === props()?.pane);
 
-// The label's tickets first, then the branch's.
+export const pinnedKeys = (terminal, keysIn) => keysIn(terminals().find((x) => x.address === terminal)?.labels?.jira ?? "");
+
+// The pinned tickets first, then the branch's.
 export function chatKeys(p, keysIn) {
-  const label = terminals().find((x) => x.address === p?.terminal)?.labels?.jira ?? "";
-  return [...new Set([...keysIn(label), ...keysIn(p?.branch ?? "").slice(0, 1)])];
+  return [...new Set([...pinnedKeys(p?.terminal, keysIn), ...keysIn(p?.branch ?? "").slice(0, 1)])];
 }
 
 function button(t, id, name, command, args) {
@@ -60,7 +61,7 @@ export function paneHeader({ keys, titles, dot, open, hovered, onHover }) {
     const d = titles.get(key);
     return h_flex().id(`ph-jira-${pane}-${key}`).h(22).px(8).gap(6).items_center().rounded(6).bg(t.hover).cursor_pointer().min_w(0)
       .hover((s) => s.opacity(0.8)).tooltip(d ? `${key} ${d.summary ?? ""} (${d.status})` : key)
-      .on_click((_e, cx) => { cx.stop_propagation(); open(key); })
+      .on_click((_e, cx) => { cx.stop_propagation(); run("pane.focus", { pane }); open(key); })
       .when(Boolean(d?.status), (el) => el.child(dot(d)))
       .child(div().flex_none().text_size(11.5).font_medium().text_color(t.foreground).child(key))
       // Titles only while there's room for them.
