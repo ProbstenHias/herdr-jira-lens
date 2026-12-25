@@ -29,6 +29,13 @@ security add-generic-password -s jira-lens -a "<your Jira email>" -w <token>
 launchctl setenv JIRA_LENS_TOKEN <token>
 ```
 
+To pick who the assignee list offers first, add `favorites` to the config, with each person's
+Atlassian account ID (the last part of their Jira profile URL). Typing a name still searches everyone:
+
+```json
+"favorites": [{ "id": "<account id>", "name": "Ann Example", "email": "ann@example.com" }]
+```
+
 Until it can reach Jira, the popup shows a card with these steps. [RECIPE.md](RECIPE.md) has the
 full design and behaviour. Jira Cloud only.
 

@@ -60,7 +60,7 @@ initials on a 22% tint of a colour hashed from the person's name (ANSI 1 to 6).
   the rest until it arrives.
 - A failed read keeps you where you were, with a short red banner and "Try again".
 - Clicking the status lists the moves Jira offers from here, clicking the assignee lists "Me" and then
-  people who can take the ticket (type to search). ↑/↓ and Enter pick, a second Enter confirms, Esc
+  your `favorites` from the config, or people who can take the ticket (type to search everyone). ↑/↓ and Enter pick, a second Enter confirms, Esc
   goes back a step. A move that needs a resolution (or another single choice) asks for it; one that
   needs anything else says so and leaves it to Jira.
 - Comment opens a text box; ⌘↵ sends. Comments are plain text. Unsent text is kept per ticket. On a
@@ -89,7 +89,7 @@ initials on a 22% tint of a colour hashed from the person's name (ANSI 1 to 6).
 - The changes: `GET` and `POST /issue/{key}/transitions`, `GET /myself`, `GET /user/assignable/search`,
   `PUT /issue/{key}/assignee` and `POST /issue/{key}/comment`. `node --test tests/` runs the client
   against a stand-in `curl`.
-- Setup: `~/.config/jira-lens/config.json` with `site` and `email`; optional `tokenEnv` (default
+- Setup: `~/.config/jira-lens/config.json` with `site` and `email`; optional `favorites`, `tokenEnv` (default
   `JIRA_LENS_TOKEN`) and `keychainService` (default `jira-lens`). The token is an Atlassian API
   token from that environment variable, else the macOS Keychain item (whose account is the email
   when the config has none).

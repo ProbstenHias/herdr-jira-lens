@@ -13,7 +13,7 @@ writeFileSync(join(dir, "curl"), `#!/bin/sh\ncat > /dev/null\nprintf '%s\\0' "$@
 let answer = {};
 globalThis.fakeHerdr = {
   home: () => dir,
-  readTextFile: async () => JSON.stringify({ site: "https://x.atlassian.net", email: "a@b.c" }),
+  readTextFile: async () => JSON.stringify({ site: "https://x.atlassian.net", email: "a@b.c", favorites: [{ id: "1", name: "Ann" }, { name: "No id" }] }),
   exec: async (cmd, args) => {
     const r = spawnSync(cmd, args, { encoding: "utf8", env: { PATH: `${dir}:${process.env.PATH}`, JIRA_LENS_TOKEN: "s3cret",
       FAKE_BODY: answer.body ? JSON.stringify(answer.body) : "", FAKE_STATUS: String(answer.status ?? 200), FAKE_EXIT: answer.exit ?? "" } });
@@ -66,6 +66,10 @@ test("moving and assigning accept Jira's empty 204", async () => {
   await jira.assign("AB-1", "acc");
   assert.equal(sent().method, "PUT");
   assert.deepEqual(sent().body, { accountId: "acc" });
+});
+
+test("favorites come from the config, without unusable entries", async () => {
+  assert.deepEqual(await jira.favorites(), [{ id: "1", name: "Ann" }]);
 });
 
 test("failures use Jira's words, and a lost answer says it may have been saved", async () => {

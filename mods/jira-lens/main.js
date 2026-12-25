@@ -337,7 +337,7 @@ export default class JiraLens extends View {
 
   endAct(cx) { this.act = null; this.input.focus(); cx.notify(); }
 
-  // You first, then whoever Jira says can take this ticket and matches the typed name.
+  // You first, then your favorites; without any, or once you type, whoever Jira says can take this ticket.
   findPeople(act, cx) {
     const q = this.who.value().trim(), turn = (act.turn = (act.turn ?? 0) + 1);
     act.loading = true;
@@ -347,7 +347,8 @@ export default class JiraLens extends View {
       cx.spawn(async (cx) => {
         let items = [], error = null;
         try {
-          const [me, people] = await Promise.all([this.me ?? jira.me(), jira.assignable(act.key, q)]);
+          const favorites = q ? [] : await jira.favorites();
+          const [me, people] = await Promise.all([this.me ?? jira.me(), favorites.length ? favorites : jira.assignable(act.key, q)]);
           this.me = me;
           const mine = !q || `me ${me.name}`.toLowerCase().includes(q.toLowerCase());
           items = [...(mine ? [{ ...me, label: "Me", hint: me.name }] : []), ...people.filter((p) => p.id !== me.id).map((p) => ({ ...p, label: p.name, hint: p.email ?? "" }))];

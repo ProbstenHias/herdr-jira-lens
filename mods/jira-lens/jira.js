@@ -2,7 +2,8 @@
 //
 // Setup lives in ~/.config/jira-lens/config.json:
 //   { "site": "https://your-team.atlassian.net", "email": "<your Jira email>" }
-// Optional keys: "tokenEnv" (default JIRA_LENS_TOKEN) and "keychainService" (default jira-lens).
+// Optional keys: "tokenEnv" (default JIRA_LENS_TOKEN), "keychainService" (default jira-lens) and
+// "favorites", the people offered first when assigning: [{ "id": "<account id>", "name": "…", "email": "…" }].
 // The token is an Atlassian API token (id.atlassian.com > Security > API tokens). It comes from the
 // environment variable named by tokenEnv, else from the macOS Keychain item named by keychainService
 // (whose account is used as the email when config has none). The Herdr app only sees an environment
@@ -44,7 +45,8 @@ export async function loadConfig() {
   try { c = JSON.parse(text); } catch { throw new JiraError(`${CONFIG().replace(home(), "~")} isn't valid JSON.`, "setup"); }
   const site = String(c.site ?? "").trim().replace(/\/+$/, "");
   if (!/^https:\/\/[^/\s]+$/.test(site)) throw new JiraError(`Set "site" in ${CONFIG().replace(home(), "~")} to your Jira address, e.g. https://your-team.atlassian.net.`, "setup");
-  return (config = { site, email: c.email ?? "", tokenEnv: c.tokenEnv ?? "JIRA_LENS_TOKEN", keychainService: c.keychainService ?? "jira-lens" });
+  return (config = { site, email: c.email ?? "", tokenEnv: c.tokenEnv ?? "JIRA_LENS_TOKEN", keychainService: c.keychainService ?? "jira-lens",
+    favorites: (Array.isArray(c.favorites) ? c.favorites : []).filter((p) => p?.id && p?.name) });
 }
 
 export const site = () => config?.site ?? null;
@@ -246,6 +248,8 @@ export const transition = (key, id, fields = {}) =>
 const person = (u) => ({ id: u.accountId, name: u.displayName ?? u.accountId, email: u.emailAddress ?? null });
 
 export const me = async () => person(await get("/rest/api/3/myself"));
+
+export const favorites = async () => (await loadConfig()).favorites;
 
 export async function assignable(key, query) {
   issuePath(key); // checks the key
