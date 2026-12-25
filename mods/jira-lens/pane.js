@@ -49,12 +49,15 @@ export function paneHeader({ keys, titles, open, hovered, onHover, width, onWidt
   const pic = icon(p.program, 14, p.focused ? t.foreground : t.dim);
   // As many as fit beside the name, status and buttons.
   const shown = Math.max(1, Math.floor(((width ?? 900) - 420) / 115));
+  const blue = t.ansi4 ?? t.accent;
   const chip = (key) => {
     const d = titles.get(key);
-    return h_flex().id(`ph-jira-${pane}-${key}`).h(22).px(8).gap(6).items_center().rounded(6).bg(t.hover).cursor_pointer().min_w(0)
+    return h_flex().id(`ph-jira-${pane}-${key}`).relative().flex_none().h(22).px(8).items_center().rounded(6).cursor_pointer()
       .hover((s) => s.opacity(0.8)).tooltip(d ? `${key} ${d.summary ?? ""} (${d.status})` : key)
       .on_click((_e, cx) => { cx.stop_propagation(); run("pane.focus", { pane }); open(key); })
-      .child(div().flex_none().text_size(11.5).font_medium().text_color(t.foreground).child(key));
+      .child(div().absolute().inset_0().rounded(6).bg(blue).opacity(0.18))
+      // On a program's own background, blue text may not be readable.
+      .child(div().text_size(11.5).font_medium().text_color(background ? t.foreground : blue).child(key));
   };
   return h_flex().id(`pane-head-${pane}`).size_full().px(14).gap(8).items_center().text_size(12.5)
     .when(!background, (el) => el.bg(t.background))
