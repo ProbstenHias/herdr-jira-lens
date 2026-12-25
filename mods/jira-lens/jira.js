@@ -46,7 +46,7 @@ export async function loadConfig() {
   const site = String(c.site ?? "").trim().replace(/\/+$/, "");
   if (!/^https:\/\/[^/\s]+$/.test(site)) throw new JiraError(`Set "site" in ${CONFIG().replace(home(), "~")} to your Jira address, e.g. https://your-team.atlassian.net.`, "setup");
   return (config = { site, email: c.email ?? "", tokenEnv: c.tokenEnv ?? "JIRA_LENS_TOKEN", keychainService: c.keychainService ?? "jira-lens",
-    favorites: (Array.isArray(c.favorites) ? c.favorites : []).filter((p) => p?.id && p?.name) });
+    favorites: (Array.isArray(c.favorites) ? c.favorites : []).filter((p) => p?.id && p?.name).sort((a, b) => a.name.localeCompare(b.name)) });
 }
 
 export const site = () => config?.site ?? null;

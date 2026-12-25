@@ -60,7 +60,7 @@ initials on a 22% tint of a colour hashed from the person's name (ANSI 1 to 6).
   the rest until it arrives.
 - A failed read keeps you where you were, with a short red banner and "Try again".
 - Clicking the status lists the moves Jira offers from here, clicking the assignee lists "Me" and then
-  your `favorites` from the config, or people who can take the ticket (type to search everyone). ↑/↓ and Enter pick, a second Enter confirms, Esc
+  your `favorites` from the config by name, or people who can take the ticket (type to search everyone). ↑/↓ and Enter pick, a second Enter confirms, Esc
   goes back a step. A move that needs a resolution (or another single choice) asks for it; one that
   needs anything else says so and leaves it to Jira.
 - Comment opens a text box; ⌘↵ sends. Comments are plain text. Unsent text is kept per ticket. On a
