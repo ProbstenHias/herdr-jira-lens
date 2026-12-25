@@ -68,7 +68,7 @@ initials on a 22% tint of a colour hashed from the person's name (ANSI 1 to 6).
 - After a change the ticket refetches. A refused change shows Jira's reason in the panel. If no answer
   arrives, it says the change may have been saved, and never retries by itself.
 - As a layout's pane header (`pane.js`), it shows the tickets the popup lists for that
-  terminal after the program's name: as many as fit, then "+n"; titles show with 1 or 2. Clicking one
+  terminal after the program's name: as many as fit, then "+n". Only the key shows; hover for the title and status. Clicking one
   opens it in the popup. It rereads the screen every 5 s, and titles and statuses every minute.
 - Each terminal remembers the last 6 real tickets seen on its screen, so they stay listed (SEEN IN THIS
   CHAT) after they scroll away.

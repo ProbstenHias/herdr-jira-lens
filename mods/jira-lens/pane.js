@@ -37,8 +37,8 @@ function button(t, id, name, command, args) {
     .child(svg(`mods/pane/${name}.svg`).size(14));
 }
 
-// `titles` is what's known per key; `dot(info)` draws a ticket's status, `open(key)` reads it.
-export function paneHeader({ keys, titles, dot, open, hovered, onHover, width, onWidth }) {
+// `titles` is what's known per key; `open(key)` reads a ticket.
+export function paneHeader({ keys, titles, open, hovered, onHover, width, onWidth }) {
   const p = myPane();
   if (!p) return div();
   const pane = p.pane, st = p.status, background = p.program_background;
@@ -54,10 +54,7 @@ export function paneHeader({ keys, titles, dot, open, hovered, onHover, width, o
     return h_flex().id(`ph-jira-${pane}-${key}`).h(22).px(8).gap(6).items_center().rounded(6).bg(t.hover).cursor_pointer().min_w(0)
       .hover((s) => s.opacity(0.8)).tooltip(d ? `${key} ${d.summary ?? ""} (${d.status})` : key)
       .on_click((_e, cx) => { cx.stop_propagation(); run("pane.focus", { pane }); open(key); })
-      .when(Boolean(d?.status), (el) => el.child(dot(d)))
-      .child(div().flex_none().text_size(11.5).font_medium().text_color(t.foreground).child(key))
-      // Titles only while there's room for them.
-      .when(keys.length <= 2 && Boolean(d?.summary), (el) => el.child(div().min_w(0).max_w(260).truncate().text_size(11.5).text_color(t.dim).child(d.summary)));
+      .child(div().flex_none().text_size(11.5).font_medium().text_color(t.foreground).child(key));
   };
   return h_flex().id(`pane-head-${pane}`).size_full().px(14).gap(8).items_center().text_size(12.5)
     .when(!background, (el) => el.bg(t.background))

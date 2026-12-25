@@ -958,7 +958,6 @@ export default class JiraLens extends View {
     if (props()?.pane) return paneHeader({
       keys: this.chatKeys(myPane()), titles: store().titles, hovered: this.hovered, width: this.width,
       onWidth: (width, cx) => { if (width !== this.width) { this.width = width; cx.notify(); } },
-      dot: (d) => this.dot(t, this.statusColor(t, d.status, d.statusCategory), d.statusCategory === "done"),
       // Through the store, not props: localStorage is per props, and drafts should be the same everywhere.
       open: (key) => { store().open = key; run("mod.open", { name: "jira-lens" }); },
       onHover: (on, cx) => { this.hovered = on; cx.notify(); },
